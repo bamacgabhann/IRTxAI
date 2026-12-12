@@ -1,0 +1,9 @@
+path: "./datasets/LS-SSDD"
+train: "./datasets/LS-SSDD/train/images"
+val: "./datasets/LS-SSDD/validation/images"
+test: "./datasets/LS-SSDD/test/images"
+
+
+# class names
+names:
+  0: 'ship'

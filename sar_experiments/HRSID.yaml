@@ -1,0 +1,8 @@
+path: "./datasets/HRSID"
+train: "./datasets/HRSID/train/images"
+val: "./datasets/HRSID/validation/images"
+test: "./datasets/HRSID/test/images"
+
+# class names
+names:
+  0: 'ship'
