@@ -1,0 +1,56 @@
+[project]
+name = "irtxai"
+version = "0.1.0"
+description = "IRT for Explainable Deep Learning"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE.txt"]
+authors = [
+    { name = "Breandán Anraoi MacGabhann", email = "breandan@navigatorgeospatial.ie" },
+]
+keywords = [
+    "explainable-ai",
+    "item-response-theory",
+    "object-detection",
+    "deep-learning",
+    "sar",
+    "computer-vision",
+]
+requires-python = ">=3.13"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.4.3",
+    "opencv-python>=5.0.0.93",
+    "pandas>=3.0.1",
+    "pyarrow>=23.0.1",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.3",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    "scipy-stubs~=1.17.1",
+    "tabulate>=0.10.0",
+    "tqdm>=4.70.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/bamacgabhann/IRTxAI"
+Repository = "https://github.com/bamacgabhann/IRTxAI"
+"Data Archive (Zenodo)" = "https://doi.org/10.5281/zenodo.25109145"
+
+[project.optional-dependencies]
+yolo = [
+    "ultralytics>=8.4.13",
+    "torch>=2.10.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.13"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.5",
+    "ty>=0.0.104",
+    "scipy-stubs~=1.17.1",
+    "ipykernel>=7.4.0",
+]
