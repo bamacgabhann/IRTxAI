@@ -1,3 +1,4 @@
+import argparse
 import os
 import re
 import warnings
@@ -236,8 +237,3 @@ if __name__ == "__main__":
     for dataset in DATASETS.keys():
         CONF_FILE = DATA_DIR / f"{dataset.lower()}_ground_truths.feather"
         apply_epistemic_discount(CONF_FILE, analyze=dataset, floor=False, method='logit_sdt')
-
-    # After IRT-weighted training:
-    # for dataset in DEFAULT_ANALYZE:
-    #     CONF_FILE = DATA_DIR / f"ground_truths_irt_{dataset.lower()}.feather"
-    #     apply_epistemic_discount(CONF_FILE, analyze=f"{dataset}_IRT", floor=False, method='logit_sdt')
