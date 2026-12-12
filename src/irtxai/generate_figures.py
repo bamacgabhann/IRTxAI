@@ -2572,7 +2572,7 @@ def plot_closed_loop_additional_trajectories(
 
     fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.992), ncol=8, frameon=True, fontsize=8.1)
     fig.suptitle(
-        "Supplementary Fig. S8: Additional Closed-Loop IRT Validation & Cross-Domain OOD Trajectories (SSDD vs. HRSID)",
+        "Additional Closed-Loop IRT Validation & Cross-Domain OOD Trajectories (SSDD vs. HRSID)",
         fontweight="bold", fontsize=11.6, y=1.012,
     )
     fig.tight_layout(rect=[0.0, 0.0, 1.0, 0.964], h_pad=1.2, w_pad=1.0)
