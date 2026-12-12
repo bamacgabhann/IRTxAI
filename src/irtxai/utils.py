@@ -1,8 +1,13 @@
-import re
 from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from irtxai.globals import ARCHITECTURES, DEFAULT_FAMILY_ORDER
+
+_ARCH_LOOKUP: dict[str, tuple[str, dict]] = {k.lower(): (k, v) for k, v in ARCHITECTURES.items()}
+_ARCH_META_LOWER = {k.lower(): (k, v) for k, v in ARCHITECTURES.items()}
+_FAM_LOOKUP: dict[str, str] = {f.lower(): f for f in DEFAULT_FAMILY_ORDER}
+_FAM_RANK: dict[str, int] = {f: idx for idx, f in enumerate(DEFAULT_FAMILY_ORDER)}
 
 def generate_deterministic_id(df: pd.DataFrame, analyze: str = 'SSDD') -> pd.DataFrame:
     """
@@ -130,14 +135,6 @@ def extract_epoch_num(checkpoint_name: str) -> int:
     return -1
 
 
-def parse_family_and_scale(arch_name: str) -> tuple[str, str]:
-    """Splits an architecture name like 'YOLOv10x' or 'YOLO11n' into (Family, Scale)."""
-    m = re.match(r"^(YOLOv?\d+)([a-z])$", arch_name)
-    if m:
-        return m.group(1), m.group(2)
-    return arch_name, ""
-
-
 def compute_4pl_item_information(theta: np.ndarray, a: float, b: float, c: float, d: float) -> np.ndarray:
     """
     Computes the continuous 4PL Fisher Item Information Function I_i(theta):
@@ -150,5 +147,36 @@ def compute_4pl_item_information(theta: np.ndarray, a: float, b: float, c: float
     dp_dtheta = a * span * sig * (1.0 - sig)
     return (dp_dtheta ** 2) / (p * (1.0 - p))
 
+
+def parse_family_and_scale(model_tag: str) -> tuple[str, str]:
+    key_l = str(model_tag).strip().lower()
+    if key_l in _ARCH_META_LOWER:
+        _, meta = _ARCH_META_LOWER[key_l]
+        return str(meta["family"]), str(meta["size"])
+    return str(model_tag), "Unknown"
+
+
+def resolve_arch_info(raw_tag: str) -> tuple[str, str, str]:
+    """
+    Resolves any model filename tag (e.g. 'yolov8n', 'YOLOV8N', 'yolo10n') to its canonical
+    `(architecture_name, family_name, scale_name)` from `globals.ARCHITECTURES` and
+    `globals.DEFAULT_FAMILY_ORDER`.
+    """
+    key_l = str(raw_tag).strip().lower()
+    if key_l in _ARCH_LOOKUP:
+        canon_name, meta = _ARCH_LOOKUP[key_l]
+        return canon_name, str(meta["family"]), str(meta["size"])
+
+    fam_raw, scale_raw = parse_family_and_scale(raw_tag)
+    fam_canon = _FAM_LOOKUP.get(str(fam_raw).strip().lower(), str(fam_raw))
+    return str(raw_tag), fam_canon, str(scale_raw)
+
+
+def _model_sort_key(col_name: str) -> tuple[int, int, str]:
+    key_l = str(col_name).strip().lower()
+    if key_l in _ARCH_LOOKUP:
+        _, meta = _ARCH_LOOKUP[key_l]
+        return (_FAM_RANK.get(meta["family"], 99), int(meta["size_sort"]), col_name)
+    return (99, 99, col_name)
 
 
