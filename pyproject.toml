@@ -23,12 +23,9 @@ dependencies = [
     "opencv-python>=5.0.0.93",
     "pandas>=3.0.1",
     "pyarrow>=23.0.1",
-    "python-dotenv>=1.2.4",
     "pyyaml>=6.0.3",
     "scikit-learn>=1.9.1",
     "scipy>=1.18.1",
-    "scipy-stubs~=1.17.1",
-    "tabulate>=0.10.0",
     "tqdm>=4.70.1",
 ]
 
@@ -41,6 +38,17 @@ Repository = "https://github.com/bamacgabhann/IRTxAI"
 yolo = [
     "ultralytics>=8.4.13",
     "torch>=2.10.0",
+]
+geo = [
+    "rasterio>=1.5.2",
+    "geopandas>=1.2.1",
+    "scikit-image>=0.26.0",
+    "shapely>=2.2.0",
+]
+optical = [
+    "opencv-python-headless>=5.1.0.95",
+    "pycocotools>=2.0.11",
+    "scikit-image>=0.26.0",
 ]
 
 [build-system]

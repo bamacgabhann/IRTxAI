@@ -1,21 +1,51 @@
-"""IRTxAI: Explainable AI via Epistemic-Discounted 4PL Item Response Theory."""
+"""IRTxAI: Explainable AI via Epistemic-Discounted Continuous Item Response Theory.
+
+Uses PEP 562 lazy attribute loading so ``import irtxai`` stays instant, side-effect free,
+and compatible with ``python -m irtxai.<module>`` without RuntimeWarnings.
+"""
+
+from __future__ import annotations
 
 from importlib import import_module
 from typing import Any
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "apply_epistemic_discount": ("irtxai.epistemic_discount", "apply_epistemic_discount"),
-    "calculate_epistemic_discount_vector": ("irtxai.epistemic_discount", "calculate_epistemic_discount_vector"),
-    "continuous_logistic_4pl": ("irtxai.continuous_irt", "continuous_logistic_4pl"),
-    "fit_single_item_icc": ("irtxai.continuous_irt", "fit_single_item_icc"),
-    "update_theta_gauss_newton": ("irtxai.continuous_irt", "update_theta_gauss_newton"),
-    "analyze_cirt_outputs": ("irtxai.explanatory_irt", "analyze_cirt_outputs"),
-    "compare_standard_vs_irt_weighted": (
-        "irtxai.compare_irt_training_experiment",
-        "compare_standard_vs_irt_weighted",
-    ),
+    # Configs & declarative domain schemas
+    "CIRTConfig": ("irtxai.schemas", "CIRTConfig"),
+    "DiscountConfig": ("irtxai.schemas", "DiscountConfig"),
+    "EIRTConfig": ("irtxai.schemas", "EIRTConfig"),
+    "FeatureSchema": ("irtxai.schemas", "FeatureSchema"),
+    "FeatureSpec": ("irtxai.schemas", "FeatureSpec"),
+    "RegimeBinSpec": ("irtxai.schemas", "RegimeBinSpec"),
+    "RegimeCondition": ("irtxai.schemas", "RegimeCondition"),
+    "RegimeDimensionSpec": ("irtxai.schemas", "RegimeDimensionSpec"),
+    "StudyConfig": ("irtxai.schemas", "StudyConfig"),
+    # Layer 1: Stateless math engines
+    "DiscountResult": ("irtxai.core.discount", "DiscountResult"),
+    "apply_epistemic_discount": ("irtxai.core.discount", "apply_epistemic_discount"),
+    "apply_logit_shift": ("irtxai.core.discount", "apply_logit_shift"),
+    "compute_csr_and_delta": ("irtxai.core.discount", "compute_csr_and_delta"),
+    "CIRTResult": ("irtxai.core.cirt", "CIRTResult"),
+    "ContinuousIRT": ("irtxai.core.cirt", "ContinuousIRT"),
+    "GlobalScaleAnchor": ("irtxai.core.cirt", "GlobalScaleAnchor"),
+    "compute_fisher_item_information": ("irtxai.core.cirt", "compute_fisher_item_information"),
+    "compute_outfit_mse": ("irtxai.core.cirt", "compute_outfit_mse"),
+    "compute_peak_fisher_information": ("irtxai.core.cirt", "compute_peak_fisher_information"),
+    "continuous_logistic_4pl": ("irtxai.core.cirt", "continuous_logistic_4pl"),
+    "fit_single_item_icc": ("irtxai.core.cirt", "fit_single_item_icc"),
+    "update_theta_gauss_newton": ("irtxai.core.cirt", "update_theta_gauss_newton"),
+    "EquatingResult": ("irtxai.core.equating", "EquatingResult"),
+    "equate_item_banks": ("irtxai.core.equating", "equate_item_banks"),
+    # Layer 2: Domain-agnostic Explanatory IRT
+    "EIRTResult": ("irtxai.eirt.engine", "EIRTResult"),
+    "ExplanatoryIRT": ("irtxai.eirt.engine", "ExplanatoryIRT"),
+    # Layer 3: Optional Study orchestrator & schema registry
+    "IRTStudy": ("irtxai.study", "IRTStudy"),
+    "get_schema": ("irtxai.study", "get_schema"),
+    "list_schemas": ("irtxai.study", "list_schemas"),
+    "register_schema": ("irtxai.study", "register_schema"),
 }
 
 __all__ = ["__version__", *_LAZY_EXPORTS.keys()]
