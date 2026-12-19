@@ -230,7 +230,7 @@ def plot_wright_map_and_information(
         ax_w.set_ylabel("Evaluation Item Count")
         ax_w.set_title("(a) Item-Person Wright Map", fontweight="bold")
         ax_w.grid(True, axis="x", linestyle=":", alpha=0.5)
-        ax_w.legend(loc="upper left", ncol=2, frameon=True, fontsize=7.2)
+        ax_w.legend(loc="upper right", frameon=True, fontsize=7.4) if subgroup_series is not None else None
 
         # Panel (b): Fisher Test Information Curves
         th_grid = np.linspace(x_lo, x_hi, 240)
@@ -259,11 +259,36 @@ def plot_wright_map_and_information(
         ax_i.set_ylabel(r"Fisher Test Information $I(\theta)$")
         ax_i.set_title(r"(b) Test Information Curve $I(\theta)$", fontweight="bold")
         ax_i.grid(True, linestyle=":", alpha=0.5)
-        ax_i.legend(loc="upper left", ncol=2, frameon=True, fontsize=7.4)
 
-        if title:
-            fig.suptitle(title, fontweight="bold")
-        fig.tight_layout()
+        # Place shared model legend cleanly above both panels so it never covers histogram bars
+        if len(groups) > 6:
+            # Keep only subgroup bars in ax_w's corner legend when many models are plotted
+
+            if subgroup_series is not None:
+                h_bar, l_bar = ax_w.get_legend_handles_labels()
+                ax_w.legend(h_bar[:2], l_bar[:2], loc="upper left", frameon=True, fontsize=7.5)
+            h_i, l_i = ax_i.get_legend_handles_labels()
+            n_cols_leg = min(7, max(4, int(np.ceil(len(l_i) / 2))))
+            n_rows_leg = int(np.ceil(len(l_i) / n_cols_leg))
+            top_rect = max(0.76, 0.92 - 0.045 * n_rows_leg)
+            fig.legend(
+                h_i,
+                l_i,
+                loc = "upper center",
+                bbox_to_anchor = (0.5, 0.945 if title else 0.99),
+                ncol = n_cols_leg,
+                frameon = True,
+                fontsize = 7.3,
+            )
+
+            if title:
+                fig.suptitle(title, fontweight="bold", y=0.992)
+            fig.tight_layout(rect=[0.0, 0.0, 1.0, top_rect])
+        else:
+            ax_i.legend(loc="upper left", ncol=2, frameon=True, fontsize=7.4)
+            if title:
+                fig.suptitle(title, fontweight="bold")
+            fig.tight_layout()
 
     if out_dir is not None:
         save_figure(fig, out_dir, stem, close=False)

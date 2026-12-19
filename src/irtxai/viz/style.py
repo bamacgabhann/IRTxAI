@@ -32,16 +32,22 @@ PUBLICATION_RC: dict[str, object] = {
 
 # Colorblind-safe qualitative cycle (Okabe-Ito + crisp publication accents)
 COLORBLIND_PALETTE: tuple[str, ...] = (
-    "#1f77b4",  # blue
-    "#17becf",  # cyan
-    "#2ca02c",  # green
-    "#9467bd",  # purple
-    "#d62728",  # red
-    "#ff7f0e",  # orange
-    "#8c564b",  # brown
-    "#e377c2",  # pink
-    "#7f7f7f",  # gray
-    "#bcbd22",  # olive
+"#1f77b4",  # royal blue
+"#17becf",  # cyan
+"#2ca02c",  # forest green
+"#9467bd",  # purple
+"#d62728",  # crimson
+"#ff7f0e",  # orange
+"#8c564b",  # saddle brown
+"#e377c2",  # pink
+"#7f7f7f",  # slate gray
+"#bcbd22",  # olive
+"#0b3c5d",  # deep navy
+"#008080",  # teal
+"#b2182b",  # dark maroon
+"#e6ab02",  # gold
+"#66a61e",  # bright lime-green
+"#386cb0",  # steel blue
 )
 
 
