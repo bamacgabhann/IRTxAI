@@ -38,7 +38,7 @@ from scipy.stats import friedmanchisquare, spearmanr, wilcoxon
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.inspection import permutation_importance
 from sklearn.metrics import r2_score
-from sklearn.model_selection import KFold
+from sklearn.model_selection import GroupKFold, KFold
 
 from irtxai.core.cirt import CIRTResult
 from irtxai.core.equating import EquatingResult, equate_item_banks
@@ -95,6 +95,7 @@ class EIRTResult:
     oob_r2: float
     n_layer2_items: int
     layer2_features_used: list[str]
+    cv_strategy: str = "KFold"
     pruned_features: list[tuple[str, str, float]] = field(default_factory=list)
     rf_model: RandomForestRegressor | None = None
     # Layer 3 outputs
@@ -142,7 +143,7 @@ class EIRTResult:
             lines.extend([
                 "## 3. Layer 2 — Non-Monotonic Consensus Random Forest & Out-of-Fold Permutation Importance",
                 (
-                    f"*{self.config.n_cv_folds}-Fold CV $R^2 = {self.cv_r2:.4f}$ "
+                    f"*{self.cv_strategy} CV $R^2 = {self.cv_r2:.4f}$ "
                     f"({100.0 * self.cv_r2:.1f}% variance explained) | "
                     f"OOB $R^2 = {self.oob_r2:.4f}$ | "
                     f"$n = {self.n_layer2_items:,}$ items | "
@@ -283,6 +284,15 @@ class ExplanatoryIRT:
         ):
             df_chars = df_chars[df_chars[self.schema.split_col].astype(str).str.lower() == eval_split.lower()]
 
+        # Drop overlapping consensus/ID columns on right side so Pandas never renames
+        # `item_id` -> `item_id_x` / `item_id_y` when merging on a different key (e.g. `id`)
+        overlap_drop = [
+            c for c in equating.consensus_items.columns
+            if c in df_chars.columns and c != char_id_col
+        ]
+        if overlap_drop:
+            df_chars = df_chars.drop(columns=overlap_drop)
+
         df_merged = pd.merge(
             equating.consensus_items,
             df_chars,
@@ -299,7 +309,7 @@ class ExplanatoryIRT:
         l1_table, l1_rho, l1_pvals = self._run_layer1_spearman(df_merged)
 
         # 4. Layer 2 — Collinearity-Pruned K-Fold CV Random Forest
-        l2_imp, cv_r2, oob_r2, n_l2, feats_used, pruned, rf_full = self._run_layer2_random_forest(
+        l2_imp, cv_r2, oob_r2, n_l2, feats_used, cv_strategy, pruned, rf_full = self._run_layer2_random_forest(
             df_merged, target_col=layer2_target
         )
 
@@ -324,6 +334,7 @@ class ExplanatoryIRT:
             oob_r2=oob_r2,
             n_layer2_items=n_l2,
             layer2_features_used=feats_used,
+            cv_strategy=cv_strategy,
             pruned_features=pruned,
             rf_model=rf_full,
             layer3_regime_dif=l3_dif,
@@ -393,7 +404,7 @@ class ExplanatoryIRT:
         df_merged: pd.DataFrame,
         *,
         target_col: str = "consensus_b_equated",
-    ) -> tuple[pd.DataFrame, float, float, int, list[str], list[tuple[str, str, float]], RandomForestRegressor | None]:
+    ) -> tuple[pd.DataFrame, float, float, int, list[str], str, list[tuple[str, str, float]], RandomForestRegressor | None]:
         cfg = self.config
         label_map = self.schema.label_map()
         candidates = [f for f in self.schema.layer2_features() if f in df_merged.columns]
@@ -418,21 +429,46 @@ class ExplanatoryIRT:
                 kept.append(feat)
 
         if not kept or target_col not in df_merged.columns:
-            return pd.DataFrame(), np.nan, np.nan, 0, [], pruned, None
+            return pd.DataFrame(), np.nan, np.nan, 0, [], f"{cfg.n_cv_folds}-Fold", pruned, None
 
-        work = df_merged[kept + [target_col]].apply(pd.to_numeric, errors="coerce").dropna().reset_index(drop=True)
+        num_df = df_merged[kept + [target_col]].apply(pd.to_numeric, errors="coerce")
+        valid_mask = num_df.notna().all(axis=1)
+
+        # Optional spatial / scene-disjoint grouping via GroupKFold
+        group_col = cfg.cv_group_col
+        use_group_cv = False
+        groups_arr: np.ndarray | None = None
+        n_unique_groups = 0
+
+        if group_col is not None and group_col in df_merged.columns:
+            g_series = df_merged[group_col]
+            valid_mask &= g_series.notna()
+            groups_cand = g_series.loc[valid_mask].astype(str).to_numpy()
+            n_unique_groups = int(len(np.unique(groups_cand)))
+            if n_unique_groups >= cfg.n_cv_folds:
+                use_group_cv = True
+                groups_arr = groups_cand
+
+        work = num_df.loc[valid_mask].reset_index(drop=True)
         n_items = len(work)
         if n_items < max(25, cfg.n_cv_folds * 5):
-            return pd.DataFrame(), np.nan, np.nan, n_items, kept, pruned, None
+            return pd.DataFrame(), np.nan, np.nan, n_items, kept, f"{cfg.n_cv_folds}-Fold", pruned, None
 
         X = work[kept].astype(np.float64)
         y = work[target_col].to_numpy(dtype=np.float64)
 
-        kf = KFold(n_splits=cfg.n_cv_folds, shuffle=True, random_state=cfg.random_state)
+        if use_group_cv and groups_arr is not None:
+            splitter = GroupKFold(n_splits=cfg.n_cv_folds)
+            split_iter = list(splitter.split(X, y, groups=groups_arr))
+            cv_strategy = f"{cfg.n_cv_folds}-Fold GroupKFold (`{group_col}`, {n_unique_groups:,} groups)"
+        else:
+            splitter = KFold(n_splits=cfg.n_cv_folds, shuffle=True, random_state=cfg.random_state)
+            split_iter = list(splitter.split(X))
+            cv_strategy = f"{cfg.n_cv_folds}-Fold KFold"
         oof_preds = np.zeros_like(y)
         fold_perms: list[np.ndarray] = []
 
-        for fold_idx, (tr_idx, va_idx) in enumerate(kf.split(X)):
+        for fold_idx, (tr_idx, va_idx) in enumerate(split_iter):
             rf_k = RandomForestRegressor(
                 n_estimators=cfg.rf_n_estimators,
                 min_samples_leaf=cfg.rf_min_samples_leaf,
@@ -474,7 +510,7 @@ class ExplanatoryIRT:
             "rf_impurity_importance": np.round(rf_full.feature_importances_, 4),
         }).sort_values("cv_perm_importance_mean", ascending=False).reset_index(drop=True)
 
-        return df_imp, cv_r2, oob_r2, n_items, kept, pruned, rf_full
+        return df_imp, cv_r2, oob_r2, n_items, kept, cv_strategy, pruned, rf_full
 
     def _run_layer3_regime_dif(
         self,

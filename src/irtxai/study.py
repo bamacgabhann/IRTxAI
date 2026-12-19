@@ -17,10 +17,36 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from irtxai.core.cirt import CIRTResult, ContinuousIRT
+from irtxai.core.cirt import CIRTResult, ContinuousIRT, GlobalScaleAnchor
 from irtxai.core.discount import DiscountResult, apply_epistemic_discount
 from irtxai.eirt.engine import EIRTResult, ExplanatoryIRT
 from irtxai.schemas import FeatureSchema, StudyConfig
+
+
+def _build_cached_scale_anchor(cirt_cfg: Any) -> GlobalScaleAnchor:
+    """Instantiates a valid placeholder GlobalScaleAnchor matching its exact dataclass fields."""
+    from dataclasses import MISSING, fields
+
+    kwargs: dict[str, Any] = {}
+    for f in fields(GlobalScaleAnchor):
+        if f.default is not MISSING or f.default_factory is not MISSING:
+            continue
+        if f.name in {"global_median", "median"}:
+            kwargs[f.name] = 0.0
+        elif f.name in {"global_sd", "sd"}:
+            kwargs[f.name] = 1.0
+        elif "warmup" in f.name or "dict" in str(f.type).lower():
+            kwargs[f.name] = {}
+        elif "eps" in f.name:
+            kwargs[f.name] = float(getattr(cirt_cfg, "theta_eps", 0.01))
+        elif "sat" in f.name or f.name.endswith("_z"):
+            kwargs[f.name] = float(getattr(cirt_cfg, "outer_saturation_z", 2.8))
+        elif "mode" in f.name:
+            kwargs[f.name] = str(getattr(cirt_cfg, "pool_mode", "longitudinal"))
+        else:
+            kwargs[f.name] = None
+    return GlobalScaleAnchor(**kwargs)
+
 
 # Lightweight schema registry populated by domain plugins or external users
 _SCHEMA_REGISTRY: dict[str, FeatureSchema] = {}
@@ -197,7 +223,6 @@ class IRTStudy:
         self.output_dir = Path(config.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        # Lazily populated caches
         self._raw_responses: pd.DataFrame | None = None
         self._items_meta: pd.DataFrame | None = None
         self._subjects_meta: pd.DataFrame | None = None
@@ -215,13 +240,13 @@ class IRTStudy:
         schema: FeatureSchema | None = None,
         expand_env: bool = True,
     ) -> IRTStudy:
-        """Instantiates an :class:`IRTStudy` directly from a validated YAML file."""
+        """Instantiates a validated :class:`IRTStudy` directly from a YAML config file."""
         cfg = StudyConfig.from_yaml(path, expand_env=expand_env)
-        return cls(config=cfg, schema=schema)
+        return cls(cfg, schema=schema)
 
-    def _resolve_schema(self, explicit_schema: FeatureSchema | None) -> FeatureSchema | None:
-        if explicit_schema is not None:
-            return explicit_schema
+    def _resolve_schema(self, schema: FeatureSchema | None) -> FeatureSchema | None:
+        if schema is not None:
+            return schema
         if self.config.schema_yaml is not None:
             return FeatureSchema.from_yaml(self.config.schema_yaml)
         if self.config.schema_name is not None:
@@ -229,35 +254,59 @@ class IRTStudy:
         return None
 
     def _ensure_inputs_loaded(self) -> None:
-        if self._raw_responses is not None:
+        if self._raw_responses is not None and self._items_meta is not None and self._subjects_meta is not None:
             return
+
         df_raw = read_table(self.config.responses_path)
         id_col = self.schema.id_col if self.schema is not None else None
-        self._raw_responses, self._items_meta = split_wide_responses_and_meta(df_raw, id_col=id_col)
+        responses_df, items_meta_df = split_wide_responses_and_meta(df_raw, id_col=id_col)
+        self._raw_responses = responses_df
+        self._items_meta = items_meta_df
 
-        if self.config.subjects_meta_path is not None and Path(self.config.subjects_meta_path).is_file():
-            self._subjects_meta = read_table(self.config.subjects_meta_path)
+        if self.config.subjects_meta_path is not None:
+            subj_df = read_table(self.config.subjects_meta_path)
+            if "subject_id" not in subj_df.columns:
+                first_col = subj_df.columns[0]
+                subj_df = subj_df.rename(columns={first_col: "subject_id"})
+            subj_df["subject_id"] = subj_df["subject_id"].astype(str)
+            self._subjects_meta = subj_df
         else:
-            self._subjects_meta = infer_subjects_meta_from_columns(list(self._raw_responses.columns))
+            self._subjects_meta = infer_subjects_meta_from_columns(list(responses_df.columns))
 
     def _build_eval_mask(self) -> np.ndarray | None:
-        assert self._items_meta is not None
-        eval_split = self.config.eval_split
+        if self.config.eval_split is None or self._items_meta is None:
+            return None
         split_col = self.schema.split_col if self.schema is not None else "split"
-        if eval_split is None or split_col not in self._items_meta.columns:
+        if split_col not in self._items_meta.columns:
             return None
         mask = (
             self._items_meta[split_col].astype(str).str.strip().str.lower()
-            == eval_split.strip().lower()
+            == self.config.eval_split.strip().lower()
         ).to_numpy(dtype=bool)
-        if not np.any(mask):
-            raise ValueError(
-                f"eval_split='{eval_split}' matched 0 rows in column '{split_col}'."
-            )
-        return mask
+        return mask if np.any(mask) else None
 
-    def run_discount(self, *, save: bool = True) -> DiscountResult:
-        """Runs Stage 1 Logit-SDT Epistemic Discount and optionally saves diagnostic CSVs."""
+    def run_discount(self, *, save: bool = True, reuse_cached: bool = False) -> DiscountResult:
+        """Runs Stage 1 Logit-SDT Epistemic Discount (or loads cached outputs if requested)."""
+        disc_dir = self.output_dir / "discount"
+        disc_resp_p = disc_dir / "discounted_responses.feather"
+        csr_p = disc_dir / "csr_trajectories.csv"
+        sum_p = disc_dir / "discount_summary.csv"
+
+        if reuse_cached and disc_resp_p.is_file() and csr_p.is_file() and sum_p.is_file():
+            df_d = pd.read_feather(disc_resp_p)
+            id_c = "item_id" if "item_id" in df_d.columns else df_d.columns[0]
+            df_d[id_c] = df_d[id_c].astype(str)
+            df_d = df_d.set_index(id_c)
+            df_d.index.name = "item_id"
+            res = DiscountResult(
+                discounted_responses=df_d,
+                csr_table=pd.read_csv(csr_p),
+                summary=pd.read_csv(sum_p),
+                config=self.config.discount,
+            )
+            self.discount_result = res
+            return res
+
         self._ensure_inputs_loaded()
         assert self._raw_responses is not None and self._subjects_meta is not None
 
@@ -276,18 +325,54 @@ class IRTStudy:
         self.discount_result = res
 
         if save:
-            disc_dir = self.output_dir / "discount"
             disc_dir.mkdir(parents=True, exist_ok=True)
-            res.csr_table.to_csv(disc_dir / "csr_trajectories.csv", index=False)
-            res.summary.to_csv(disc_dir / "discount_summary.csv", index=False)
-            res.discounted_responses.reset_index().to_feather(disc_dir / "discounted_responses.feather")
+            res.csr_table.to_csv(csr_p, index=False)
+            res.summary.to_csv(sum_p, index=False)
+            res.discounted_responses.reset_index().to_feather(disc_resp_p)
 
         return res
 
-    def fit_cirt(self, *, save: bool = True, verbose: bool = True) -> CIRTResult:
-        """Runs Stage 2 Continuous IRT on the discounted responses and persists item/subject tables."""
+    def fit_cirt(
+        self,
+        *,
+        save: bool = True,
+        verbose: bool = True,
+        reuse_cached: bool = False,
+    ) -> CIRTResult:
+        """Runs Stage 2 Continuous IRT (or loads cached item/subject tables if requested)."""
+        cirt_dir = self.output_dir / "cirt"
+        ev_p = cirt_dir / "subject_evaluations.csv"
+        cons_p = cirt_dir / "consensus_items.parquet"
+
+        if reuse_cached and ev_p.is_file() and cons_p.is_file():
+            df_ev = pd.read_csv(ev_p)
+            df_cons = pd.read_parquet(cons_p)
+            groups_found = list(dict.fromkeys(df_ev["group"].astype(str).tolist())) if "group" in df_ev.columns else []
+            item_params: dict[str, pd.DataFrame] = {}
+            all_present = bool(groups_found)
+            for grp in groups_found:
+                safe_grp = re.sub(r"[^A-Za-z0-9_.\-]+", "_", grp.lower())
+                p_file = cirt_dir / f"item_params_{safe_grp}.parquet"
+                if p_file.is_file():
+                    item_params[grp] = pd.read_parquet(p_file)
+                else:
+                    all_present = False
+                    break
+            if all_present:
+                if verbose:
+                    print(f"[IRTStudy] Reusing cached CIRT results from {cirt_dir} ({len(item_params)} groups).")
+                res = CIRTResult(
+                    subject_evals=df_ev,
+                    item_params=item_params,
+                    consensus_items=df_cons,
+                    scale_anchor=_build_cached_scale_anchor(self.config.cirt),
+                    config=self.config.cirt,
+                )
+                self.cirt_result = res
+                return res
+
         if self.discount_result is None:
-            self.run_discount(save=save)
+            self.run_discount(save=save, reuse_cached=reuse_cached)
         assert self.discount_result is not None and self._items_meta is not None and self._subjects_meta is not None
 
         eval_mask = self._build_eval_mask()
@@ -307,10 +392,9 @@ class IRTStudy:
         self.cirt_result = res
 
         if save:
-            cirt_dir = self.output_dir / "cirt"
             cirt_dir.mkdir(parents=True, exist_ok=True)
-            res.subject_evals.to_csv(cirt_dir / "subject_evaluations.csv", index=False)
-            res.consensus_items.to_parquet(cirt_dir / "consensus_items.parquet", index=False)
+            res.subject_evals.to_csv(ev_p, index=False)
+            res.consensus_items.to_parquet(cons_p, index=False)
             for grp, df_p in res.item_params.items():
                 safe_grp = re.sub(r"[^A-Za-z0-9_.\-]+", "_", grp.lower())
                 df_p.to_parquet(cirt_dir / f"item_params_{safe_grp}.parquet", index=False)
@@ -372,11 +456,12 @@ class IRTStudy:
         family_order: list[str] | None = None,
         use_family_dif_layer3: bool = False,
         verbose: bool = True,
+        reuse_cached: bool = False,
     ) -> tuple[DiscountResult, CIRTResult, EIRTResult | None]:
         """Executes Discount -> CIRT -> (optional) EIRT in one call and writes validated config."""
         self.config.to_yaml(self.output_dir / "study_config_resolved.yaml")
-        disc = self.run_discount(save=True)
-        cirt = self.fit_cirt(save=True, verbose=verbose)
+        disc = self.run_discount(save=True, reuse_cached=reuse_cached)
+        cirt = self.fit_cirt(save=True, verbose=verbose, reuse_cached=reuse_cached)
         eirt = None
         if self.schema is not None and self.config.characteristics_path is not None:
             eirt = self.run_eirt(

@@ -46,6 +46,7 @@ geo = [
     "geopandas>=1.2.1",
     "scikit-image>=0.26.0",
     "shapely>=2.2.0",
+    "timm>=1.0.32",
 ]
 optical = [
     "opencv-python-headless>=5.1.0.95",

@@ -391,6 +391,11 @@ class EIRTConfig(_YAMLBaseModel):
     """Configuration for the domain-agnostic 3-Layer Explanatory IRT engine."""
 
     n_cv_folds: int = Field(default=5, ge=2, le=20, description="Cross-validation folds for Layer 2 Random Forest.")
+    cv_group_col: str | None = Field(default = None, description = (
+            "Optional grouping column in characteristics_df (e.g., 'tile_stem', 'mgrs_tile', 'image_fname') "
+            "to enforce spatially or scene-disjoint GroupKFold cross-validation in Layer 2."
+            ),
+    )
     rf_n_estimators: int = Field(default=400, ge=50, description="Trees per fold in Layer 2 Random Forest.")
     rf_min_samples_leaf: int = Field(default=5, ge=1, description="Minimum samples per leaf in Layer 2 RF.")
     perm_n_repeats: int = Field(default=10, ge=2, description="Permutation importance repeats per CV fold.")

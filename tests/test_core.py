@@ -361,6 +361,15 @@ def test_equating_and_3layer_eirt_recover_planted_physics_and_dif(tmp_path: Path
     assert (tmp_path / "eirt_out" / "eirt_report.md").is_file()
     assert (tmp_path / "eirt_out" / "eirt_layer3_regime_dif.csv").is_file()
 
+    # Verify spatially disjoint GroupKFold (`cv_group_col`) runs cleanly without leakage
+    df_chars_grp = df_chars.copy()
+    df_chars_grp["scene_tile"] = [f"tile_{i // 10:02d}" for i in range(len(df_chars_grp))]
+    eirt_grp = ExplanatoryIRT(
+        schema,
+        EIRTConfig(n_cv_folds=4, cv_group_col="scene_tile", rf_n_estimators=80, perm_n_repeats=3, n_jobs=1),
+    ).fit(cirt_res, df_chars_grp, eval_split="test")
+    assert "GroupKFold" in eirt_grp.cv_strategy
+    assert eirt_grp.cv_r2 > 0.35
 
 # =============================================================================
 # 5. LAYER-3 `IRTStudy` FACADE & LAZY TOP-LEVEL IMPORT TEST
