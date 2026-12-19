@@ -23,9 +23,11 @@ dependencies = [
     "opencv-python>=5.0.0.93",
     "pandas>=3.0.1",
     "pyarrow>=23.0.1",
+    "pydantic>=2.14.4",
     "pyyaml>=6.0.3",
     "scikit-learn>=1.9.1",
     "scipy>=1.18.1",
+    "tabulate>=0.10.0",
     "tqdm>=4.70.1",
 ]
 
