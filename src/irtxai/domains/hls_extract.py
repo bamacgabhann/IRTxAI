@@ -73,58 +73,187 @@ warnings.filterwarnings("ignore")
 # 0: Blue (B02), 1: Green (B03), 2: Red (B04), 3: NIR (B8A), 4: SWIR1 (B11), 5: SWIR2 (B12)
 HLS_BAND_NAMES: tuple[str, ...] = ("Blue", "Green", "Red", "NIR", "SWIR1", "SWIR2")
 _MGRS_PATTERN = re.compile(r"HLS\.([A-Z0-9]+)\.(T\d{2}[A-Z]{3})\.(\d{4})(\d{3})", re.IGNORECASE)
+_ISO_DATE_PATTERN = re.compile(r"(20\d{2})[-_]?(\d{2})[-_]?(\d{2})")
+
+_SPLIT_DIR_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("train", ("training", "train")),
+    ("val", ("validation", "val", "valid")),
+    ("test", ("test", "testing")),
+)
+_MASK_DIR_NAMES: frozenset[str] = frozenset({"mask", "masks", "label", "labels", "gt", "ground_truth"})
+_TIF_SUFFIXES: frozenset[str] = frozenset({".tif", ".tiff"})
 
 
 # =============================================================================
 # 1. ROBUST DATASET DISCOVERY & RASTER I/O
 # =============================================================================
 def parse_hls_filename_meta(fname: str) -> dict[str, Any]:
-    """Parses sensor (S30/L30), MGRS tile, acquisition year, and DOY from HLS filenames."""
+    """Parses sensor (S30/L30), MGRS tile, acquisition year, and DOY from HLS/CEMS filenames."""
     m = _MGRS_PATTERN.search(fname)
-    if not m:
-        return {"sensor": "unknown", "mgrs_tile": "unknown", "year": -1, "doy": -1}
-    return {
-        "sensor": m.group(1).upper(),
-        "mgrs_tile": m.group(2).upper(),
-        "year": int(m.group(3)),
-        "doy": int(m.group(4)),
-    }
+    if m:
+        return {
+            "sensor": m.group(1).upper(),
+            "mgrs_tile": m.group(2).upper(),
+            "year": int(m.group(3)),
+            "doy": int(m.group(4)),
+        }
+    # Fallback ISO date parsing (e.g. CEMS-HLS filenames containing YYYY-MM-DD or YYYYMMDD)
+    m_iso = _ISO_DATE_PATTERN.search(fname)
+    if m_iso:
+        try:
+            ts = pd.Timestamp(year=int(m_iso.group(1)), month=int(m_iso.group(2)), day=int(m_iso.group(3)))
+            up_name = fname.upper()
+            if "S30" in up_name or "S2" in up_name:
+                sensor_tag = "S30"
+            elif "L30" in up_name or "L8" in up_name or "L9" in up_name:
+                sensor_tag = "L30"
+            else:
+                sensor_tag = "HLS"
+            return {"sensor": sensor_tag, "mgrs_tile": "unknown", "year": int(ts.year), "doy": int(ts.dayofyear)}
+        except Exception:
+            pass
+    return {"sensor": "unknown", "mgrs_tile": "unknown", "year": -1, "doy": -1}
+
+
+def _find_split_directories(dataset_dir: Path, max_depth: int = 2) -> tuple[Path, list[tuple[str, Path]]]:
+    """Locates canonical ``(train, val, test)`` folders under ``dataset_dir`` (up to ``max_depth`` levels)."""
+    def _match_in_root(root: Path) -> list[tuple[str, Path]]:
+        if not root.is_dir():
+            return []
+        children_lower = {p.name.lower(): p for p in sorted(root.iterdir()) if p.is_dir() and not p.name.startswith(".")}
+        found: list[tuple[str, Path]] = []
+        for canon_split, aliases in _SPLIT_DIR_ALIASES:
+            for alias in aliases:
+                if alias in children_lower:
+                    found.append((canon_split, children_lower[alias]))
+                    break
+        return found
+
+    # Breadth-first search: check dataset_dir itself first, then nested repo subdirectories
+    frontier: list[Path] = [dataset_dir]
+    for _depth in range(max_depth + 1):
+        next_frontier: list[Path] = []
+        for cand_root in frontier:
+            matches = _match_in_root(cand_root)
+            if matches:
+                return cand_root, matches
+            if cand_root.is_dir():
+                next_frontier.extend(
+                    p for p in sorted(cand_root.iterdir()) if p.is_dir() and not p.name.startswith(".")
+                )
+        frontier = next_frontier
+
+    return dataset_dir, []
+
+
+def _is_mask_tif(path: Path, split_root: Path) -> bool:
+    """Identifies whether a GeoTIFF is a burn-scar mask based on filename or subfolder name."""
+    name_l = path.name.lower()
+    stem_l = path.stem.lower()
+    if (
+        name_l.endswith(".mask.tif")
+        or name_l.endswith(".mask.tiff")
+        or stem_l.endswith("_mask")
+        or stem_l.endswith("_masks")
+        or stem_l.endswith("_label")
+        or stem_l.endswith("_gt")
+        or stem_l.startswith("mask_")
+    ):
+        return True
+    try:
+        rel_parts = [p.lower() for p in path.relative_to(split_root).parts[:-1]]
+        if any(part in _MASK_DIR_NAMES for part in rel_parts):
+            return True
+    except ValueError:
+        pass
+    return False
+
+
+def _canonical_pair_key(path: Path) -> str:
+    """Strips common scene/mask suffixes so ``*_merged.tif``, ``*_satellite.tif``, and ``*.mask.tif`` pair 1-to-1."""
+    stem = path.stem  # removes .tif / .tiff
+    # Remove double-extension `.mask` (e.g. `foo.mask.tif` -> `foo`)
+    if stem.lower().endswith(".mask"):
+        stem = stem[:-5]
+    for suffix in (
+        "_merged",
+        "_satellite",
+        "_sat",
+        "_scene",
+        "_image",
+        "_img",
+        "_hls",
+        "_mask",
+        "_masks",
+        "_label",
+        "_gt",
+    ):
+        if stem.lower().endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    for prefix in ("mask_", "scene_", "satellite_"):
+        if stem.lower().startswith(prefix):
+            stem = stem[len(prefix) :]
+            break
+    return stem
 
 
 def discover_hls_tile_pairs(dataset_dir: Path) -> pd.DataFrame:
-    """Discovers ``(*_merged.tif, *.mask.tif)`` pairs across ``training/`` and ``validation/``.
+    """Discovers ``(scene.tif, mask.tif)`` pairs across ``train/training``, ``val/validation``, and ``test/testing``.
 
-    Explicitly ignores index files (including Hugging Face's occasional ``validation_index.tif``
-    misnamed CSV) by matching strictly on the ``_merged.tif`` suffix and verifying the sibling
-    ``.mask.tif`` file exists.
+    Automatically supports:
+      - Nested repository root folders (e.g., ``<dataset_dir>/<repo_subdir>/train/...``)
+      - Flexible split directory names (``train``/``training``, ``val``/``validation``/``valid``, ``test``/``testing``)
+      - Flat split folders (``*_merged.tif`` + ``*.mask.tif``) AND nested ``scenes/`` + ``masks/`` subfolders
+      - Both ``.tif`` and ``.tiff`` extensions, while skipping index files and flagging < 1 KB Git LFS stubs.
     """
     dataset_dir = Path(dataset_dir).resolve()
-    split_folders = [
-        ("train", dataset_dir / "training"),
-        ("val", dataset_dir / "validation"),
-        ("test", dataset_dir / "testing"),
-    ]
+    resolved_root, split_dirs = _find_split_directories(dataset_dir, max_depth=2)
+    if resolved_root != dataset_dir:
+        print(f"[HLS Discovery] Auto-detected nested dataset root: {resolved_root}")
 
     rows: list[dict[str, Any]] = []
-    for split_name, folder in split_folders:
-        if not folder.is_dir():
+    for split_name, folder in split_dirs:
+        all_tifs = sorted(
+            p for p in folder.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() in _TIF_SUFFIXES
+            and not any(part.startswith(".") for part in p.relative_to(folder).parts)
+        )
+        if not all_tifs:
             continue
-        merged_files = sorted(folder.glob("*_merged.tif"))
-        for img_path in merged_files:
-            stem_base = img_path.name[: -len("_merged.tif")]
-            mask_path = folder / f"{stem_base}.mask.tif"
-            if not mask_path.is_file():
-                # Fallback if mask uses underscore before mask.tif
-                alt_mask = folder / f"{stem_base}_mask.tif"
-                if alt_mask.is_file():
-                    mask_path = alt_mask
-                else:
-                    continue
 
+        scenes_by_key: dict[str, Path] = {}
+        masks_by_key: dict[str, Path] = {}
+
+        for tif_p in all_tifs:
+            if tif_p.stat().st_size < 1024:
+                raise RuntimeError(
+                    f"Detected tiny ({tif_p.stat().st_size} B) GeoTIFF '{tif_p.name}' — "
+                    "this looks like an unresolved Git LFS pointer. Re-download with "
+                    "`huggingface_hub.snapshot_download` or `uv run hf download`."
+                )
+            name_l = tif_p.name.lower()
+            if "index" in name_l:
+                continue
+
+            key = _canonical_pair_key(tif_p)
+            if _is_mask_tif(tif_p, folder):
+                masks_by_key.setdefault(key, tif_p)
+            else:
+                # Prefer explicit `*_merged.tif` if multiple scene variants share a key
+                if key not in scenes_by_key or name_l.endswith("_merged.tif"):
+                    scenes_by_key[key] = tif_p
+
+        for key in sorted(scenes_by_key.keys()):
+            mask_path = masks_by_key.get(key)
+            if mask_path is None:
+                continue
+            img_path = scenes_by_key[key]
             meta = parse_hls_filename_meta(img_path.name)
             rows.append({
                 "split": split_name,
-                "tile_stem": stem_base,
+                "tile_stem": key,
                 "image_fname": img_path.name,
                 "mask_fname": mask_path.name,
                 "image_path": str(img_path),
@@ -133,9 +262,13 @@ def discover_hls_tile_pairs(dataset_dir: Path) -> pd.DataFrame:
             })
 
     if not rows:
+        subdirs = [p.name for p in sorted(dataset_dir.iterdir()) if p.is_dir()] if dataset_dir.is_dir() else []
+        sample_files = [str(p.relative_to(dataset_dir)) for p in sorted(dataset_dir.rglob("*.tif*"))[:6]] if dataset_dir.is_dir() else []
         raise FileNotFoundError(
-            f"No (*_merged.tif, *.mask.tif) tile pairs found under {dataset_dir}. "
-            "Expected subfolders 'training/' and 'validation/'."
+            f"No valid (scene.tif, mask.tif) tile pairs found under {dataset_dir}.\n"
+            f"  Expected split subfolders: train/training, val/validation, and/or test/testing.\n"
+            f"  Found top-level subdirs: {subdirs}\n"
+            f"  Sample .tif* files:      {sample_files}"
         )
     return pd.DataFrame(rows)
 
@@ -144,7 +277,7 @@ def read_hls_tile_and_mask(
     image_path: str | Path,
     mask_path: str | Path,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
-    """Reads a 6-band HLS GeoTIFF and its mask, normalizing reflectance cleanly to ``[0, 1]``.
+    """Reads a 6-band (or 8-band CEMS-HLS) GeoTIFF and its mask, normalizing reflectance to ``[0, 1]``.
 
     Returns:
       - ``img``: ``(H, W, 6)`` float32 surface reflectance in ``[0, 1]`` (NaNs filled with 0.0).
@@ -152,11 +285,19 @@ def read_hls_tile_and_mask(
       - ``geo_meta``: dict with ``center_lat``, ``center_lon``, ``raw_scale_factor``, ``nodata_frac``.
     """
     with rasterio.open(image_path) as src:
-        arr = src.read().astype(np.float32)  # (C, H, W)
-        if arr.shape[0] < 6:
-            raise ValueError(f"Expected >= 6 HLS bands in {image_path}, got shape {arr.shape}")
-        arr = arr[:6]
+        arr_full = src.read().astype(np.float32)  # (C, H, W)
+        if arr_full.shape[0] < 6:
+            raise ValueError(f"Expected >= 6 HLS bands in {image_path}, got shape {arr_full.shape}")
+        arr = arr_full[:6]
         nodata_val = src.nodata
+
+        # Respect CEMS-HLS Band 7 (index 6) binary `dataMask` (0 = NoData, 1 = Valid) when present
+        data_mask_invalid: np.ndarray | None = None
+        if arr_full.shape[0] >= 7:
+            b7 = arr_full[6]
+            fin_b7 = b7[np.isfinite(b7)]
+            if fin_b7.size > 0 and np.all((fin_b7 == 0.0) | (fin_b7 == 1.0)):
+                data_mask_invalid = b7 == 0.0
 
         # Extract exact WGS84 geographic centroid for boreal-biome & spatial-split auditing
         center_lat, center_lon = np.nan, np.nan
@@ -171,8 +312,10 @@ def read_hls_tile_and_mask(
     with rasterio.open(mask_path) as msrc:
         mask_raw = msrc.read(1).astype(np.int16)
 
-    # Identify invalid / NoData pixels across both image bands and mask
-    invalid = (mask_raw < 0) | (~np.all(np.isfinite(arr), axis=0))
+    # Identify invalid / NoData pixels across both image bands and mask (including uint8 255 fill)
+    invalid = (mask_raw < 0) | (mask_raw > 1) | (~np.all(np.isfinite(arr), axis=0))
+    if data_mask_invalid is not None:
+        invalid |= data_mask_invalid
     if nodata_val is not None and np.isfinite(nodata_val):
         invalid |= np.any(arr == float(nodata_val), axis=0)
     # Catch standard HLS -9999 fill values even if header nodata tag is unset
