@@ -1,8 +1,0 @@
-path: "./datasets/SSDD"
-train: "./datasets/SSDD/train/images"
-val: "./datasets/SSDD/validation/images"
-test: "./datasets/SSDD/test/images"
-
-# class names
-names:
-  0: 'ship'

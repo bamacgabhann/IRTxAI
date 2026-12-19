@@ -52,9 +52,16 @@ def continuous_logistic_4pl(
 
     Setting ``c = 0.0`` recovers the 3PL-Upper (from-scratch) model identically.
     """
-    z = np.clip(-np.asarray(a, dtype=np.float64) * (np.asarray(theta, dtype=np.float64) - np.asarray(b, dtype=np.float64)), -60.0, 60.0)
+    z = np.clip(
+        -np.asarray(a, dtype=np.float64)
+        * (np.asarray(theta, dtype=np.float64) - np.asarray(b, dtype=np.float64)),
+        -60.0,
+        60.0,
+    )
     psi = 1.0 / (1.0 + np.exp(z))
-    return np.asarray(c, dtype=np.float64) + (np.asarray(d, dtype=np.float64) - np.asarray(c, dtype=np.float64)) * psi
+    return np.asarray(c, dtype=np.float64) + (
+        np.asarray(d, dtype=np.float64) - np.asarray(c, dtype=np.float64)
+    ) * psi
 
 
 def compute_fisher_item_information(
@@ -153,13 +160,17 @@ def fit_single_item_icc(
     th_span = max(th_max - th_min, 1.0)
 
     d0 = float(np.clip(np.percentile(y, 95), 0.02, 0.995))
+    order = np.argsort(th)
+    th_s = th[order]
+    y_s = y[order]
+    n_top = max(2, len(y_s) // 10)
+    d0 = float(np.clip(max(float(np.mean(y_s[-n_top:])), float(np.percentile(y_s, 95))), 0.02, 0.995))
     if d0 <= 0.025:
         mse_zero = float(np.mean(y ** 2))
         return 1.0, th_max + 2.0, 0.0, float(np.max(y)), mse_zero
 
-    order = np.argsort(th)
-    th_s = th[order]
-    y_s = y[order]
+    # Prevent unidentifiable right-censored extrapolation along the (b, d) ridge
+    ub_d = float(min(1.0, max(d0 + 0.15, d0 * 1.18)))
 
     if model_type == "3pl-upper":
         half_d = 0.5 * d0
@@ -173,7 +184,7 @@ def fit_single_item_icc(
             b0 = float(th_s[above[0]])
 
         lb = np.array([0.15, th_min - 3.0, 0.02], dtype=np.float64)
-        ub = np.array([8.0, th_max + 2.5, 1.0], dtype=np.float64)
+        ub = np.array([8.0, th_max + 2.5, ub_d], dtype=np.float64)
         x0 = np.clip(np.array([1.5, b0, d0], dtype=np.float64), lb + 1e-4, ub - 1e-4)
 
         def _res_3pl(params: np.ndarray) -> np.ndarray:
@@ -182,7 +193,8 @@ def fit_single_item_icc(
             p_hat = d_v / (1.0 + np.exp(z))
             prior_a = 0.04 * (np.log(a_v) - np.log(1.5))
             prior_b = 0.02 * (b_v - th_med) / th_span
-            return np.append(p_hat - y, [prior_a, prior_b])
+            prior_d = 0.25 * (d_v - d0)
+            return np.append(p_hat - y, [prior_a, prior_b, prior_d])
 
         try:
             res = least_squares(_res_3pl, x0=x0, bounds=(lb, ub), loss="soft_l1", f_scale=0.08, max_nfev=250)
@@ -203,7 +215,7 @@ def fit_single_item_icc(
             b0 = float(th_s[above[0]])
 
         lb = np.array([0.15, th_min - 3.0, 0.0, 0.02], dtype=np.float64)
-        ub = np.array([8.0, th_max + 2.5, 0.65, 1.0], dtype=np.float64)
+        ub = np.array([8.0, th_max + 2.5, 0.90, ub_d], dtype=np.float64)
         x0 = np.clip(np.array([1.5, b0, c0, d0], dtype=np.float64), lb + 1e-4, ub - 1e-4)
         if x0[2] >= x0[3] - 0.01:
             x0[2] = max(0.0, x0[3] - 0.02)
@@ -216,7 +228,8 @@ def fit_single_item_icc(
             prior_a = 0.04 * (np.log(a_v) - np.log(1.5))
             prior_b = 0.02 * (b_v - th_med) / th_span
             prior_c = 0.03 * c_v
-            return np.append(p_hat - y, [prior_a, prior_b, prior_c])
+            prior_d = 0.25 * (d_v - d0)
+            return np.append(p_hat - y, [prior_a, prior_b, prior_c, prior_d])
 
         try:
             res = least_squares(_res_4pl, x0=x0, bounds=(lb, ub), loss="soft_l1", f_scale=0.08, max_nfev=300)
@@ -512,12 +525,23 @@ class ContinuousIRT:
             if ev_mask.shape != (len(responses_df),):
                 raise ValueError(f"eval_mask length {len(ev_mask)} != responses_df rows {len(responses_df)}.")
 
-        # Align optional item metadata
+        # Align optional item metadata safely across `item_id` col, `id` col, string index, or positional rows
         if items_meta is not None:
             meta_items = items_meta.copy()
-            if meta_items.index.name != responses_df.index.name and "id" in meta_items.columns:
-                meta_items = meta_items.set_index("id")
-            meta_items = meta_items.reindex(responses_df.index).reset_index(drop=True)
+            if "item_id" in meta_items.columns:
+                meta_items["item_id"] = meta_items["item_id"].astype(str)
+                meta_items = meta_items.drop_duplicates(subset=["item_id"]).set_index("item_id").reindex(item_ids)
+            elif "id" in meta_items.columns:
+                meta_items["id"] = meta_items["id"].astype(str)
+                meta_items = meta_items.drop_duplicates(subset=["id"]).set_index("id").reindex(item_ids)
+            elif len(meta_items) == len(item_ids) and not meta_items.index.astype(str).isin(item_ids).any():
+                meta_items = meta_items.reset_index(drop=True)
+            else:
+                meta_items.index = meta_items.index.astype(str)
+                meta_items = meta_items.reindex(item_ids)
+            meta_items = meta_items.reset_index(drop=True)
+            if "item_id" in meta_items.columns:
+                meta_items = meta_items.drop(columns=["item_id"])
         else:
             meta_items = pd.DataFrame(index=range(len(responses_df)))
         meta_items.insert(0, "item_id", item_ids)

@@ -127,7 +127,8 @@ def _generate_synthetic_longitudinal_dataset(
     )
     b_true = (b_true - b_true.mean()) / b_true.std()
     a_true = rng.uniform(1.2, 2.8, size=n_items)
-    d_true = np.clip(0.92 - 0.10 * np.maximum(b_true, 0.0), 0.35, 0.98)
+    # Continuous ceiling spread across items so d_true is identifiable on converged & mid items
+    d_true = np.clip(rng.uniform(0.55, 0.96, size=n_items) - 0.08 * np.maximum(b_true, 0.0), 0.35, 0.97)
 
     # 3 models with planted DIF on `Small` targets (Model_A strong: -0.65; Model_C weak: +0.65)
     models = ["ModelA", "ModelB", "ModelC"]
@@ -138,7 +139,7 @@ def _generate_synthetic_longitudinal_dataset(
         "ModelC": np.where(small_mask, +0.65, -0.18),
     }
 
-    theta_true = np.linspace(-2.5, 2.2, n_epochs)
+    theta_true = np.linspace(-2.5, 3.5, n_epochs)
     resp_cols: dict[str, np.ndarray] = {}
     subj_rows: list[dict[str, object]] = []
 
@@ -268,18 +269,19 @@ def test_continuous_irt_longitudinal_and_anchored_scoring() -> None:
     at_b = np.array([compute_fisher_item_information(b_v[i], a_v[i : i + 1], b_v[i : i + 1], c_v[i : i + 1], d_v[i : i + 1])[0] for i in range(10)])
     np.testing.assert_allclose(peak_closed[:10], at_b, rtol=1e-4, atol=1e-5)
 
-    # Anchored scoring: a boosted model (+0.8 logits) must score strictly higher than baseline
+    # Anchored scoring: a +0.8-logit boost in the informative mid-curve window must score clearly higher
+    mid_eps = (9, 10, 11)
     boosted_probs = continuous_logistic_4pl(
-        (truth["theta_true"][-3:] + 0.8)[None, :],
+        (truth["theta_true"][list(mid_eps)] + 0.8)[None, :],
         np.full((120, 1), 1.8),
         truth["b_true"][:, None],
         0.0,
         truth["d_true"][:, None],
     )
     df_new = pd.DataFrame(boosted_probs, index=responses_df.index, columns=["boost_0", "boost_1", "boost_2"])
-    df_base_tail = responses_df[[f"ModelB_SYN_epoch{e}" for e in (17, 18, 19)]]
+    df_base_mid = responses_df[[f"ModelB_SYN_epoch{e}" for e in mid_eps]]
 
-    sc_base = cirt.score_anchored(df_base_tail, res, anchor_group="ModelB")
+    sc_base = cirt.score_anchored(df_base_mid, res, anchor_group="ModelB")
     sc_boost = cirt.score_anchored(df_new, res, anchor_group="ModelB")
     assert float(sc_boost["theta"].mean()) > float(sc_base["theta"].mean()) + 0.25
 

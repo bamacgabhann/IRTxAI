@@ -63,4 +63,5 @@ dev = [
     "ty>=0.0.104",
     "scipy-stubs~=1.17.1",
     "ipykernel>=7.4.0",
+    "pytest>=9.2.0",
 ]
