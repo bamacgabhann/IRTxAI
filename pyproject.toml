@@ -59,6 +59,10 @@ optical = [
     "timm>=1.0.32",
     "transformers>=5.27.1",
 ]
+astro = [
+    "alerce>=2.4.0",
+    "astropy>=8.0.3",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.13"]
